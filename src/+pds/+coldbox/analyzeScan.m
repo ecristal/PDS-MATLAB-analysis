@@ -2,6 +2,7 @@ function [summary, outputFolder, performance] = analyzeScan(scanRoot,shaperFile,
 %ANALYZESCAN Analyze a ColdBox-format, externally triggered Vbias/Vgain scan.
 % Pass the module directory with scan_metadata.txt, the reference IIR MAT
 % file and a root for the timestamped outputs. UseParallel enables threads.
+% External and timing triggers are supported when acquisition metadata agrees.
 % UseTukey, UseNotch, UseLowPass, UseIntegrator and UseBoxcar select stages.
 % LowPassHz is in Hz. BoxcarLength counts the current sample.
 arguments
@@ -50,6 +51,18 @@ scanMeta = fileread(fullfile(scanRoot,'scan_metadata.txt'));
 assert(contains(scanMeta,'status=complete') && contains(scanMeta,'set_as_dac=true'));
 count = configNumber(scanMeta,'waveform_count');
 lengthSamples = configNumber(scanMeta,'waveform_length');
+triggerSource = "external";
+if ~isempty(regexp(scanMeta,'(?m)^trigger_source=','once'))
+    triggerSource = readAcquisitionParameter(scanMeta,'trigger_source');
+end
+assert(ismember(triggerSource,["external","timing"]), ...
+    'pds:coldbox:analyzeScan:UnsupportedTrigger','Unsupported trigger source "%s".',triggerSource);
+pulseSearchSamples = [201 450];
+pulseBaselineSamples = [180 205];
+if triggerSource=="timing"
+    pulseSearchSamples = [118 450];
+    pulseBaselineSamples = [30 100];
+end
 
 fs = 1/options.SamplePeriod;
 isSweep = ~isempty(options.SweepLowPassHz) || ~isempty(options.SweepBoxcarLengths);
@@ -90,7 +103,8 @@ if options.UseIntegrator
     bHp = shaper.numz_planta_integrator;
     aHp = shaper.denz_planta_integrator;
 end
-pipeline = struct('sampleRateHz',fs,'adcBits',options.AdcBits, ...
+pipeline = struct('sampleRateHz',fs,'adcBits',options.AdcBits,'triggerSource',triggerSource, ...
+    'pulseSearchSamples',pulseSearchSamples,'pulseBaselineSamples',pulseBaselineSamples, ...
     'useTukey',options.UseTukey,'useNotch',options.UseNotch, ...
     'notchFrequencyHz',options.NotchFrequencyHz,'notchQ',options.NotchQ,'bNotch',bNotch,'aNotch',aNotch, ...
     'useLowPass',options.UseLowPass,'lowPassHz',options.LowPassHz,'bLow',bLow,'aLow',aLow, ...
@@ -111,7 +125,7 @@ if isSweep
     end
 end
 points = scanPoints(scanRoot,options.Vbias,options.Vgain, ...
-    options.Channels,count,lengthSamples);
+    options.Channels,count,lengthSamples,triggerSource);
 assert(~isempty(points),'Select at least one Vbias, Vgain and channel.');
 stamp = string(datetime('now','TimeZone','UTC','Format','yyyyMMdd_HHmmss_SSS'));
 outputFolder = fullfile(outputRoot,runTag + "_" + stamp + "_UTC");
@@ -174,7 +188,7 @@ if ~isSweep, writeReport(outputFolder,summary,pipeline,performance); end
 fprintf('Completed %d points in %.1f seconds (%s).\n',height(summary),performance.WallSeconds,mode);
 end
 
-function points = scanPoints(scanRoot,biasValues,gainValues,channels,count,lengthSamples)
+function points = scanPoints(scanRoot,biasValues,gainValues,channels,count,lengthSamples,triggerSource)
 points = struct('archive',{},'channel',{},'offset',{},'vbias',{},'vgain',{});
 for vbias = biasValues
     for vgain = gainValues
@@ -184,8 +198,10 @@ for vbias = biasValues
             configNumber(metadata,'vgain_requested') == vgain && ...
             contains(metadata,'bias_units=DAC') && contains(metadata,'vgain_units=DAC') && ...
             configNumber(metadata,'number_of_waveforms') == count && ...
-            configNumber(metadata,'waveform_length') == lengthSamples && ...
-            contains(metadata,'trigger_source=external'), 'Configuration mismatch at %s.',point);
+            configNumber(metadata,'waveform_length') == lengthSamples, 'Configuration mismatch at %s.',point);
+        pointTrigger = readAcquisitionParameter(metadata,'trigger_source');
+        assert(pointTrigger==triggerSource,'pds:coldbox:analyzeScan:TriggerMismatch', ...
+            'Expected trigger source "%s" at %s, found "%s".',triggerSource,point,pointTrigger);
         marker = "===== verified final hardware configuration =====";
         fragments = splitlines(extractAfter(string(metadata),marker));
         readback = jsondecode(strtrim(fragments(find(strlength(strtrim(fragments))>0,1))));
@@ -517,13 +533,13 @@ reference = eligible & training;
 assert(nnz(reference)>100,'Too few intact training waveforms.');
 
 % Locate the synchronized pulse in the central part of the raw record.
-pulseWindow = 201:min(450,m);
+pulseWindow = p.pulseSearchSamples(1):min(p.pulseSearchSamples(2),m);
 profile = trimmean(double(raw(reference,:)),10,1);
 profile = movmean(profile,5);
-pulseBaseline = median(profile(180:205));
+pulseBaseline = median(profile(p.pulseBaselineSamples(1):p.pulseBaselineSamples(2)));
 [peak,relativePeak] = max(abs(profile(pulseWindow)-pulseBaseline));
 pp = pulseWindow(relativePeak);
-assert(isfinite(peak) && peak>0,'No pulse found in the external trigger window.');
+assert(isfinite(peak) && peak>0,'No pulse found in the expected trigger window.');
 polarity = sign(profile(pp)-pulseBaseline);
 pulse = polarity*(profile-pulseBaseline);
 before = max(1,pp-60):pp-1;
@@ -672,6 +688,7 @@ fid = fopen(fullfile(outputFolder,'report.md'),'w');
 assert(fid>=0,'Cannot write pilot report.');
 closeReport = onCleanup(@() fclose(fid));
 fprintf(fid,'# %s - Vbias / Vgain scan\n\n',p.figureTitle);
+fprintf(fid,'Trigger source **%s**.\n\n',p.triggerSource);
 fprintf(fid,'Execution: %s, %d worker(s), %.2f s wall time (%.2f s pool setup).\n\n', ...
     performance.Mode,performance.Workers,performance.WallSeconds,performance.PoolStartupSeconds);
 fprintf(fid,'Processed %d channel-points and %d records. %d points resolved 0 and 1 PE.\n\n', ...

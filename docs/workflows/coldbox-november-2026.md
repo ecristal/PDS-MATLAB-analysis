@@ -48,6 +48,28 @@ los identificadores y los cortes de eventos, las ventanas, el ajuste de
 se generan seis figuras globales a partir de `summary.csv`. Los puntos
 sin ajuste válido se muestran como huecos.
 
+## Perfil de diciembre de 2026
+
+Para diciembre, asigna a `runRoot` la carpeta `DECEMBER2026_RUN` y carga
+el perfil con el tag del directorio del módulo.
+
+~~~matlab
+cfg = pds.coldbox.december2026(runRoot,"M5_ch_16_17");
+out = fullfile(pwd,"outputs","coldbox-december-2026");
+~~~
+
+Usa la misma llamada a `analyzeScan` con estos valores de `cfg` y `out`.
+El perfil reutiliza el archivo de coeficientes IIR de noviembre.
+Para Vgain, diciembre usa toda la lista declarada en `scan_metadata.txt`.
+Para `M5_ch_16_17`, los metadatos seleccionan Vbias 0 DAC, los canales
+DAPHNE 16 y 17 y Vgain de 500 a 2500 DAC. El barrido
+`M5_ch_16_17_ext_run2` incluye 26 valores de Vgain de 500 a 3000 DAC.
+El disparo `timing` debe coincidir entre los metadatos del barrido y la
+configuración de cada punto.
+Con disparo timing, el análisis busca el pico desde la muestra 118 y
+toma la referencia inicial del pedestal de las muestras 30 a 100. Esto
+incluye el pulso de M5, cuyo pico se observó cerca de la muestra 145.
+
 ## Selección de filtros del barrido
 
 Las cinco etapas están activas por defecto. Cada opción controla la etapa
